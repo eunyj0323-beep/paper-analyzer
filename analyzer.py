@@ -151,6 +151,24 @@ COMPARE_INSTRUCTION = """위 {n}편의 논문 분석 리포트를 바탕으로 �
 ### 함께 읽었을 때 보이는 연구 갭과 후속 연구 아이디어 (분석자 해석)
 논문들을 함께 놓고 볼 때 드러나는 연구 갭과, 이를 메울 수 있는 후속 연구 아이디어 2~3개를 연구질문 형태로 제안하세요."""
 
+MATRIX_COLUMNS = ["번호", "저자(연도)", "연구목적", "이론적 배경", "연구설계·표본", "주요 변수", "통계기법", "주요 결과", "한계"]
+MATRIX_INSTRUCTION = """위 {n}편의 논문 분석 리포트를 바탕으로 선행연구 정리표(문헌 매트릭스)를 만드세요. 논문 리뷰나 학위논문의 '선행연구 고찰'에 바로 붙여 쓸 수 있는 표입니다.
+
+논문마다 한 행씩, 아래 열 순서 그대로의 마크다운 표 하나만 출력하세요. 표 앞뒤에 다른 설명·제목·맺음말을 쓰지 마세요.
+
+| {columns} |
+
+규칙:
+- 각 칸은 간결하게(핵심 명사·수치 위주, 길어도 한두 구절). 완결된 문장이나 글머리표 없이, 표 안에서 줄바꿈하지 마세요.
+- 리포트에서 확인되지 않는 내용은 '-'로 두세요. 지어내지 마세요.
+- '번호'와 '저자(연도)'는 아래 주어진 논문의 순서와 번호를 그대로 쓰세요. 저자가 확인되지 않으면 제목을 짧게 줄여 쓰세요.
+- '연구설계·표본'에는 양적/질적/혼합 구분과 표본 수·대상을 함께 쓰세요."""
+
+
+def matrix_instruction(n: int) -> str:
+    return MATRIX_INSTRUCTION.format(n=n, columns=" | ".join(MATRIX_COLUMNS))
+
+
 CONDENSE_PROMPT = """아래는 긴 논문을 {n}개로 나눈 것 중 {i}번째 부분입니다. 나중에 이 노트만 보고 논문 전체를 분석할 수 있도록, 이 부분을 빠짐없이 압축한 노트를 쓰세요.
 
 다음 정보는 수치와 고유명사까지 그대로 남기세요: 연구 목적·연구질문·가설, 표본과 자료 수집, 측정도구, 통계기법과 결과 수치, 인용된 선행연구(저자, 연도, 인용 맥락), 저자가 밝힌 한계와 후속 연구 제언.
@@ -338,6 +356,13 @@ class ClaudeAnalyzer:
         on_progress("완료", 1.0)
         return answer
 
+    def matrix(self, reports: list[dict], on_progress: ProgressCallback) -> str:
+        on_progress(f"논문 {len(reports)}편으로 정리표를 만드는 중...", 0.1)
+        prompt = f"{compare_document(reports)}\n\n{matrix_instruction(len(reports))}"
+        answer = self._ask(COMPARE_SYSTEM_PROMPT, prompt)
+        on_progress("완료", 1.0)
+        return answer
+
     def estimated_cost(self) -> float:
         p = MODELS[self.model]
         u = self.usage
@@ -436,6 +461,13 @@ class GeminiAnalyzer:
     def compare(self, reports: list[dict], on_progress: ProgressCallback) -> str:
         on_progress(f"논문 {len(reports)}편을 비교하는 중... (보통 1분 안팎)", 0.1)
         prompt = f"{compare_document(reports)}\n\n{COMPARE_INSTRUCTION.format(n=len(reports))}"
+        answer = self._ask(prompt, system=COMPARE_SYSTEM_PROMPT)
+        on_progress("완료", 1.0)
+        return answer
+
+    def matrix(self, reports: list[dict], on_progress: ProgressCallback) -> str:
+        on_progress(f"논문 {len(reports)}편으로 정리표를 만드는 중... (보통 1분 안팎)", 0.1)
+        prompt = f"{compare_document(reports)}\n\n{matrix_instruction(len(reports))}"
         answer = self._ask(prompt, system=COMPARE_SYSTEM_PROMPT)
         on_progress("완료", 1.0)
         return answer

@@ -4,6 +4,9 @@ import re
 from docx import Document
 from docx.oxml.ns import qn
 from docx.shared import Pt
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
 
 from analyzer import SECTIONS
 
@@ -14,6 +17,8 @@ FOOTER = "*AI가 자동으로 생성한 분석입니다. 인용 전 원문과 �
 def to_markdown(report: dict) -> str:
     if report["kind"] == "compare":
         return _compare_markdown(report)
+    if report["kind"] == "matrix":
+        return _matrix_markdown(report)
     meta = report["meta"]
     lines = [f"# 논문 분석 리포트: {meta['title'] or report['filename']}", ""]
     if meta["authors"] or meta["year"]:
@@ -55,6 +60,63 @@ def _compare_markdown(report: dict) -> str:
         "", "---", "", FOOTER, "",
     ]
     return "\n".join(lines)
+
+
+def _matrix_markdown(report: dict) -> str:
+    lines = ["# 선행연구 정리표", ""]
+    for n, title in enumerate(report["paper_titles"], 1):
+        lines.append(f"- 논문 {n}: {title}")
+    lines += [
+        f"- 분석 모델: {report['model_label']}",
+        f"- 분석 날짜: {report['created'][:10]}",
+        "- 각 논문의 분석 리포트를 바탕으로 정리했습니다.",
+        "", "---", "",
+        report["matrix_text"],
+        "", "---", "", FOOTER, "",
+    ]
+    return "\n".join(lines)
+
+
+def md_table_rows(markdown: str) -> list[list[str]]:
+    """Pull the cells out of the first markdown table found (header row kept, divider dropped)."""
+    rows = []
+    for line in markdown.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("|"):
+            if rows:  # table ended
+                break
+            continue
+        if re.fullmatch(r"\|?[\s:\-|]+\|?", stripped):
+            continue
+        rows.append([c.strip().replace("**", "") for c in stripped.strip("|").split("|")])
+    return rows
+
+
+def to_xlsx(rows: list[list[str]], sheet_name: str = "Sheet1", title: str = "") -> bytes:
+    """Write rows (first row treated as the header) to a single formatted worksheet."""
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = re.sub(r"[\\/*?:\[\]]", " ", sheet_name)[:31] or "Sheet1"
+    top = 1
+    if title:
+        sheet.cell(1, 1, title).font = Font(bold=True, size=13)
+        top = 3
+    width = max((len(r) for r in rows), default=1)
+    for r, row in enumerate(rows):
+        for c in range(width):
+            value = row[c] if c < len(row) else ""
+            cell = sheet.cell(top + r, c + 1, value)
+            cell.alignment = Alignment(wrap_text=True, vertical="top")
+            if r == 0:
+                cell.font = Font(bold=True)
+                cell.fill = PatternFill("solid", fgColor="E8EEF7")
+    for c in range(1, width + 1):
+        sheet.column_dimensions[get_column_letter(c)].width = 26
+    if rows:
+        sheet.freeze_panes = sheet.cell(top + 1, 1)
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
 
 
 def to_docx(markdown: str) -> bytes:

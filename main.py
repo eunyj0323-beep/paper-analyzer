@@ -21,7 +21,7 @@ from analyzer import (
     GeminiAnalyzer,
     friendly_error,
 )
-from exporter import to_docx, to_markdown
+from exporter import md_table_rows, to_docx, to_markdown, to_xlsx
 from pdf_processor import MAX_PDF_MB, MAX_PDF_PAGES, extract_text, is_readable
 
 load_dotenv()
@@ -29,6 +29,7 @@ load_dotenv()
 st.set_page_config(page_title="논문 분석 리포트", page_icon=":material/description:", layout="wide")
 
 MAX_FILES = 3
+MATRIX_MAX = 12
 KST = timezone(timedelta(hours=9))
 
 
@@ -75,12 +76,13 @@ def usage_caption(report: dict) -> str:
 
 
 def show_report(report: dict, key: str) -> None:
-    if report["kind"] == "compare":
-        st.subheader("비교 리포트")
+    if report["kind"] in ("compare", "matrix"):
+        heading = "비교 리포트" if report["kind"] == "compare" else "선행연구 정리표"
+        st.subheader(heading)
         for n, title in enumerate(report["paper_titles"], 1):
             st.markdown(f"**논문 {n}.** {title}")
-        st.caption(usage_caption(report) + " · 각 논문의 분석 리포트를 바탕으로 비교했습니다.")
-        st.markdown(report["compare_text"])
+        st.caption(usage_caption(report) + " · 각 논문의 분석 리포트를 바탕으로 정리했습니다.")
+        st.markdown(report["compare_text"] if report["kind"] == "compare" else report["matrix_text"])
     else:
         meta = report["meta"]
         st.subheader(library.display_title(report))
@@ -106,17 +108,26 @@ def show_report(report: dict, key: str) -> None:
                     st.markdown(section["text"])
 
     markdown = to_markdown(report)
-    stem = "비교_리포트" if report["kind"] == "compare" else Path(report["filename"]).stem + "_분석"
-    col1, col2 = st.columns(2)
-    col1.download_button(
-        "마크다운(.md) 다운로드", markdown, file_name=f"{stem}.md", mime="text/markdown",
+    stems = {"compare": "비교_리포트", "matrix": "선행연구_정리표"}
+    stem = stems.get(report["kind"], Path(report["filename"]).stem + "_분석")
+    columns = st.columns(3 if report["kind"] == "matrix" else 2)
+    columns[0].download_button(
+        "마크다운(.md)", markdown, file_name=f"{stem}.md", mime="text/markdown",
         on_click="ignore", width="stretch", key=f"{key}_md", icon=":material/download:",
     )
-    col2.download_button(
-        "워드(.docx) 다운로드", to_docx(markdown), file_name=f"{stem}.docx",
+    columns[1].download_button(
+        "워드(.docx)", to_docx(markdown), file_name=f"{stem}.docx",
         mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         on_click="ignore", width="stretch", key=f"{key}_docx", icon=":material/download:",
     )
+    if report["kind"] == "matrix":
+        rows = md_table_rows(report["matrix_text"])
+        columns[2].download_button(
+            "엑셀(.xlsx)", to_xlsx(rows, "선행연구 정리표", "선행연구 정리표"), file_name=f"{stem}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            on_click="ignore", width="stretch", key=f"{key}_xlsx", icon=":material/download:",
+            disabled=not rows,
+        )
 
 
 def paper_report(paper: dict, analyzer, sections: dict, meta: dict) -> dict:
@@ -169,6 +180,36 @@ def run_compare(reports: list[dict], progress_callback) -> dict:
     return report
 
 
+def matrix_id(reports: list[dict]) -> str:
+    return "m-" + hashlib.sha256("|".join(sorted(r["id"] for r in reports)).encode()).hexdigest()[:16]
+
+
+def run_matrix(reports: list[dict], progress_callback) -> dict:
+    """Raises API_ERRORS or AnalysisError; the caller shows them."""
+    analyzer = make_analyzer()
+    text = analyzer.matrix(reports, progress_callback)
+    titles = [library.display_title(r) for r in reports]
+    report = {
+        "id": matrix_id(reports),
+        "kind": "matrix",
+        "filename": "선행연구 정리표",
+        "created": now(),
+        "model_label": analyzer.label,
+        "free": isinstance(analyzer, GeminiAnalyzer),
+        "chunked": False,
+        "usage": analyzer.usage,
+        "cost": analyzer.estimated_cost(),
+        "meta": {"title": f"선행연구 정리표 ({len(reports)}편)", "authors": "", "year": "",
+                 "venue": "", "category": library.MATRIX_CATEGORY, "design": "", "keywords": []},
+        "tags": [],
+        "paper_ids": [r["id"] for r in reports],
+        "paper_titles": titles,
+        "matrix_text": text,
+    }
+    library.save(report)
+    return report
+
+
 def start_new_analysis() -> None:
     st.session_state.pop("current", None)
     st.session_state["uploader_n"] = st.session_state.get("uploader_n", 0) + 1
@@ -211,7 +252,7 @@ def analyze_page() -> None:
     st.caption(
         "논문 PDF를 올리면 요약, 연구방법·통계기법, 인용·참고문헌, 차별점·갭 분석을 한국어 리포트로 정리합니다. "
         f"한국어·영어 논문 모두 됩니다. 2~{MAX_FILES}편을 함께 올리면 논문끼리 비교한 리포트도 만들어 드려요. "
-        "분석한 리포트는 **내 보관함**에 자동으로 저장됩니다."
+        "분석한 리포트는 **내 보관함**에 자동으로 저장되고, 거기서 여러 편을 골라 **선행연구 정리표**(엑셀·워드)로 만들 수 있습니다."
     )
 
     uploaded = st.file_uploader(
@@ -371,7 +412,7 @@ def library_page() -> None:
     scope = scope_col.selectbox("검색 범위", list(library.SEARCH_SCOPES))
 
     counts = Counter(library.category_of(r) for r in reports.values())
-    categories = [c for c in CATEGORIES + [library.COMPARE_CATEGORY] if counts[c]]
+    categories = [c for c in CATEGORIES + library.DERIVED_CATEGORIES if counts[c]]
     picked_categories = st.pills(
         "분야", categories, selection_mode="multi", format_func=lambda c: f"{c} ({counts[c]})"
     )
@@ -400,7 +441,7 @@ def library_page() -> None:
             found.append((report, snippet))
 
     st.caption(f"전체 {len(reports)}개 중 {len(found)}개 · 표에서 행 왼쪽을 눌러 선택하세요. "
-               "1개를 고르면 리포트를 보고, 논문 2~3개를 고르면 비교 리포트를 만들 수 있습니다.")
+               f"1개를 고르면 리포트를 보고, 논문을 여러 개 고르면 비교 리포트(2~{MAX_FILES}편)나 선행연구 정리표(2~{MATRIX_MAX}편)를 만들 수 있습니다.")
     rows = [{
         "제목": library.display_title(r),
         "저자·연도": " ".join(x for x in [short(r["meta"]["authors"], 20), f"({r['meta']['year']})" if r["meta"]["year"] else ""] if x),
@@ -411,7 +452,9 @@ def library_page() -> None:
         "분석일": r["created"][:10],
         **({"검색어가 나온 부분": snippet} if query.strip() else {}),
     } for r, snippet in found]
-    table_key = "lib_table_" + hashlib.md5(repr((query, scope, picked_categories, picked_designs, picked_tags)).encode()).hexdigest()
+    nonce = st.session_state.get("lib_table_nonce", 0)
+    table_key = "lib_table_" + hashlib.md5(
+        repr((query, scope, picked_categories, picked_designs, picked_tags, nonce)).encode()).hexdigest()
     event = st.dataframe(
         pd.DataFrame(rows), hide_index=True, width="stretch", on_select="rerun",
         selection_mode="multi-row", key=table_key,
@@ -419,13 +462,22 @@ def library_page() -> None:
     )
     selected = [found[i][0] for i in event.selection.rows if i < len(found)]
 
-    if len(selected) == 1:
+    if selected:  # the user picked a row, so stop pinning the just-made report
+        st.session_state.pop("derived_view", None)
+    fresh_id = st.session_state.get("derived_view")
+    if not selected and fresh_id and fresh_id in reports:  # a report just made from a selection, now cleared
+        st.divider()
+        st.success("새 리포트를 만들어 보관함에 저장했습니다. 표에서 다른 리포트를 눌러 계속 볼 수 있어요.",
+                   icon=":material/check_circle:")
+        show_report(reports[fresh_id], key=f"fresh_{fresh_id}")
+        edit_section(reports[fresh_id])
+    elif len(selected) == 1:
         st.divider()
         show_report(selected[0], key=f"lib_{selected[0]['id']}")
         edit_section(selected[0])
     elif len(selected) > 1:
         st.divider()
-        compare_section(selected)
+        multi_select_section(selected)
 
     st.divider()
     backup_section(reports)
@@ -464,37 +516,75 @@ def edit_section(report: dict) -> None:
                 st.rerun()
 
 
-def compare_section(selected: list[dict]) -> None:
+def multi_select_section(selected: list[dict]) -> None:
     papers = [r for r in selected if r["kind"] == "paper"]
-    if len(papers) != len(selected) or len(papers) > MAX_FILES:
-        st.warning(f"비교 리포트는 논문 리포트 2~{MAX_FILES}개를 선택했을 때 만들 수 있습니다. (비교 리포트끼리는 비교할 수 없습니다)")
+    if len(papers) != len(selected):
+        st.warning("비교 리포트와 선행연구 정리표는 **논문 분석 리포트**만 골라야 만들 수 있습니다. "
+                   "선택한 것 중에 비교 리포트나 정리표가 섞여 있습니다.")
         return
-    st.subheader(f"선택한 논문 {len(papers)}편 비교")
+    st.subheader(f"선택한 논문 {len(papers)}편")
     for n, report in enumerate(papers, 1):
         st.markdown(f"**논문 {n}.** {library.display_title(report)}")
-    existing = (st.session_state.get("library") or {}).get(compare_id(papers))
+
+    matrix_tab, compare_tab = st.tabs(["선행연구 정리표", "비교 리포트"])
+    with matrix_tab:
+        st.caption("논문마다 한 줄씩, 연구목적·이론·설계·표본·변수·통계기법·결과·한계를 한 표로 정리합니다. "
+                   "엑셀·워드로 받아 학위논문의 선행연구 고찰에 바로 쓸 수 있어요.")
+        if len(papers) > MATRIX_MAX:
+            st.warning(f"선행연구 정리표는 한 번에 {MATRIX_MAX}편까지 만들 수 있습니다. {len(papers) - MATRIX_MAX}편을 빼 주세요.")
+        else:
+            _derived_output("matrix", papers, matrix_id, run_matrix, "선행연구 정리표 만들기", ":material/table_view:")
+    with compare_tab:
+        st.caption("2~3편을 깊이 있게 비교합니다. 공통점·차이점, 결과가 서로 어떻게 연결되는지, 함께 볼 때 보이는 연구 갭을 글로 정리합니다.")
+        if not 2 <= len(papers) <= MAX_FILES:
+            st.info(f"비교 리포트는 2~{MAX_FILES}편일 때 만들 수 있습니다. 지금은 {len(papers)}편을 골랐습니다.")
+        else:
+            _derived_output("compare", papers, compare_id, run_compare, "비교 리포트 만들기", ":material/compare_arrows:")
+
+
+def _derived_output(kind: str, papers: list[dict], id_fn, run_fn, make_label: str, icon: str) -> None:
+    saved = st.session_state.get("library") or {}
+    existing = saved.get(id_fn(papers))
     engine_notice()
-    label = "다시 비교하기" if existing else "비교 리포트 만들기"
-    if st.button(label, type="primary", disabled=ENGINE is None, icon=":material/compare_arrows:"):
-        progress = st.progress(0.0, text="비교 준비 중...")
+    label = "다시 만들기" if existing else make_label
+    if st.button(label, type="primary", disabled=ENGINE is None, icon=icon, key=f"run_{kind}_{id_fn(papers)}"):
+        progress = st.progress(0.0, text="준비 중...")
         try:
-            existing = run_compare(papers, lambda message, fraction: progress.progress(fraction, text=message))
+            new_report = run_fn(papers, lambda message, fraction: progress.progress(fraction, text=message))
         except API_ERRORS as e:
+            progress.empty()
             st.error(friendly_error(e))
         except AnalysisError as e:
+            progress.empty()
             st.error(str(e))
-        progress.empty()
+        else:
+            progress.empty()
+            # Rerun so the sidebar storage component flushes the saved report to the browser. Clear the
+            # table selection (bump its key) and show the new report via a pointer, because adding a row
+            # reorders the table and would otherwise point the index-based selection at the wrong rows.
+            st.session_state["derived_view"] = new_report["id"]
+            st.session_state["lib_table_nonce"] = st.session_state.get("lib_table_nonce", 0) + 1
+            st.rerun()
     if existing:
-        show_report(existing, key=f"lib_{existing['id']}")
+        show_report(existing, key=f"derived_{existing['id']}")
 
 
 def backup_section(reports: dict) -> None:
-    with st.expander("보관함 백업 · 복원", icon=":material/backup:"):
-        st.write("다른 컴퓨터나 브라우저로 옮기거나 혹시 모를 삭제에 대비해 보관함 전체를 파일 하나로 내려받을 수 있습니다.")
-        st.download_button(
-            "보관함 백업 파일 내려받기 (.json)", library.export_json(reports),
-            file_name=f"논문보관함_백업_{datetime.now(KST):%Y%m%d}.json", mime="application/json",
-            on_click="ignore", disabled=not reports, icon=":material/download:",
+    with st.expander("보관함 백업 · 복원 · 엑셀 목록", icon=":material/backup:"):
+        st.write("다른 컴퓨터나 브라우저로 옮기거나 혹시 모를 삭제에 대비해 보관함 전체를 파일 하나로 내려받을 수 있습니다. "
+                 "**백업(.json)**은 나중에 아래에서 그대로 복원할 수 있고, **엑셀 목록(.xlsx)**은 지금까지 모은 논문을 표로 훑어볼 때 좋습니다.")
+        today = f"{datetime.now(KST):%Y%m%d}"
+        left, right = st.columns(2)
+        left.download_button(
+            "백업 파일 (.json)", library.export_json(reports),
+            file_name=f"논문보관함_백업_{today}.json", mime="application/json",
+            on_click="ignore", disabled=not reports, width="stretch", icon=":material/download:",
+        )
+        right.download_button(
+            "엑셀 목록 (.xlsx)", to_xlsx(library.list_rows(reports), "내 보관함", "내 보관함 목록"),
+            file_name=f"논문보관함_목록_{today}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            on_click="ignore", disabled=not reports, width="stretch", icon=":material/download:",
         )
         restore_n = st.session_state.get("restore_n", 0)
         backup = st.file_uploader("백업 파일로 복원 (지금 보관함에 합쳐집니다)", type="json", key=f"restore_{restore_n}")

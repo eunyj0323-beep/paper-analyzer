@@ -15,6 +15,8 @@ from analyzer import SECTIONS
 
 STORAGE_KEY = "paper-analyzer-library-v1"
 COMPARE_CATEGORY = "비교 리포트"
+MATRIX_CATEGORY = "선행연구 정리표"
+DERIVED_CATEGORIES = [COMPARE_CATEGORY, MATRIX_CATEGORY]
 
 _JS = """
 export default function (component) {
@@ -94,7 +96,11 @@ def _queue(op: dict) -> None:
 
 
 def category_of(report: dict) -> str:
-    return COMPARE_CATEGORY if report["kind"] == "compare" else report["meta"]["category"]
+    if report["kind"] == "compare":
+        return COMPARE_CATEGORY
+    if report["kind"] == "matrix":
+        return MATRIX_CATEGORY
+    return report["meta"]["category"]
 
 
 def display_title(report: dict) -> str:
@@ -114,6 +120,8 @@ def search_texts(report: dict, scope: str) -> list[str]:
     keys = SEARCH_SCOPES[scope]
     if report["kind"] == "compare":
         body = [report["compare_text"]] if keys is None else []
+    elif report["kind"] == "matrix":
+        body = [report["matrix_text"]] if keys is None else []
     else:
         keys = [k for k, _, _ in SECTIONS] if keys is None else keys
         body = [report["sections"][k]["text"] or "" for k in keys]
@@ -135,6 +143,24 @@ def matches(report: dict, query: str, scope: str) -> str | None:
             snippet = re.sub(r"\s+", " ", text[max(0, index - 30): index + 70]).strip()
             return f"…{snippet}…"
     return ""
+
+
+LIST_COLUMNS = ["제목", "저자", "연도", "게재지", "분야", "연구유형", "키워드", "내 태그", "종류", "분석일"]
+_KIND_LABEL = {"paper": "논문 분석", "compare": "비교 리포트", "matrix": "선행연구 정리표"}
+
+
+def list_rows(reports: dict) -> list[list[str]]:
+    """Header row plus one row per report, for the Excel export of the whole library."""
+    rows = [LIST_COLUMNS]
+    for report in sorted(reports.values(), key=lambda r: r["created"], reverse=True):
+        meta = report["meta"]
+        rows.append([
+            display_title(report), meta["authors"], meta["year"], meta["venue"],
+            category_of(report), meta["design"] if report["kind"] == "paper" else "",
+            ", ".join(meta["keywords"]), ", ".join(report.get("tags", [])),
+            _KIND_LABEL.get(report["kind"], report["kind"]), report["created"][:10],
+        ])
+    return rows
 
 
 def export_json(reports: dict) -> str:
