@@ -121,7 +121,8 @@ META_INSTRUCTION = f"""이 논문의 서지 정보와 분류를 아래 형식 �
 게재지:
 분야: (다음 중 가장 가까운 하나를 그대로: {" / ".join(CATEGORIES)})
 연구유형: (다음 중 하나: {" / ".join(DESIGNS)})
-키워드: (논문의 핵심 주제어 3~6개, 한국어, 쉼표로 구분)"""
+키워드: (논문의 핵심 주제어 3~6개, 한국어, 쉼표로 구분)
+영문키워드: (같은 핵심 주제어를 영어 학술용어로, 3~6개, 쉼표로 구분. 비슷한 선행연구를 영어 학술DB에서 찾는 데 씁니다. 예: team identification, fan loyalty, structural equation modeling)"""
 
 COMPARE_SYSTEM_PROMPT = """당신은 스포츠 경영·스포츠 산업·팬 문화·스포츠 통계 분야의 학술 논문을 비교 분석하는 연구 조교입니다. 사용자는 이 분야의 대학원생입니다.
 
@@ -244,17 +245,18 @@ def _friendly_gemini_error(e: gemini_errors.APIError) -> str:
 def parse_meta(text: str | None) -> dict:
     """Parse META_INSTRUCTION's "항목: 값" lines; missing or invalid values become defaults."""
     fields = {"제목": "title", "저자": "authors", "연도": "year", "게재지": "venue",
-              "분야": "category", "연구유형": "design", "키워드": "keywords"}
-    meta = {"title": "", "authors": "", "year": "", "venue": "", "category": "기타", "design": "기타", "keywords": []}
+              "분야": "category", "연구유형": "design", "키워드": "keywords", "영문키워드": "en_keywords"}
+    meta = {"title": "", "authors": "", "year": "", "venue": "", "category": "기타", "design": "기타",
+            "keywords": [], "en_keywords": []}
     for line in (text or "").splitlines():
         label, sep, value = line.strip().lstrip("-*").strip().partition(":")
-        key = fields.get(label.strip().replace("*", ""))
+        key = fields.get(label.strip().replace("*", "").replace(" ", ""))
         if not sep or not key:
             continue
         value = value.strip().strip("*").strip()
         if value.startswith("(") and value.endswith(")"):
             continue  # the model echoed the placeholder
-        if key == "keywords":
+        if key in ("keywords", "en_keywords"):
             meta[key] = [k.strip() for k in re.split(r"[,，、]", value) if k.strip()][:8]
         elif key == "year":
             found = re.search(r"(19|20)\d{2}", value)

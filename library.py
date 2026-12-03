@@ -163,6 +163,26 @@ def list_rows(reports: dict) -> list[list[str]]:
     return rows
 
 
+def similar_in_library(report: dict, reports: dict, limit: int = 5) -> list[tuple[dict, list[str]]]:
+    """Other saved papers related to `report`, scored by shared keywords, field and study type.
+
+    Returns (paper, shared_keywords) pairs, most related first.
+    """
+    base = set(report["meta"]["keywords"])
+    category, design = report["meta"]["category"], report["meta"]["design"]
+    scored = []
+    for other in reports.values():
+        if other["id"] == report["id"] or other["kind"] != "paper":
+            continue
+        shared = base & set(other["meta"]["keywords"])
+        score = 2 * len(shared) + (other["meta"]["category"] == category) + 0.5 * (other["meta"]["design"] == design)
+        if score > 0:
+            scored.append((score, other, sorted(shared)))
+    scored.sort(key=lambda s: s[1]["created"], reverse=True)  # newest first within equal scores (stable)
+    scored.sort(key=lambda s: s[0], reverse=True)
+    return [(paper, shared) for _, paper, shared in scored[:limit]]
+
+
 def export_json(reports: dict) -> str:
     return json.dumps({"format": STORAGE_KEY, "reports": list(reports.values())}, ensure_ascii=False, indent=1)
 

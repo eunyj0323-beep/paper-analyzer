@@ -10,6 +10,7 @@ import streamlit as st
 from dotenv import load_dotenv
 
 import library
+import scholar
 from analyzer import (
     API_ERRORS,
     CATEGORIES,
@@ -474,6 +475,7 @@ def library_page() -> None:
     elif len(selected) == 1:
         st.divider()
         show_report(selected[0], key=f"lib_{selected[0]['id']}")
+        similar_section(selected[0], reports)
         edit_section(selected[0])
     elif len(selected) > 1:
         st.divider()
@@ -481,6 +483,77 @@ def library_page() -> None:
 
     st.divider()
     backup_section(reports)
+
+
+@st.cache_data(show_spinner=False, ttl=3600)
+def scholar_search(query: str) -> list[dict]:
+    return scholar.find_similar(query)
+
+
+def similar_section(report: dict, reports: dict) -> None:
+    if report["kind"] != "paper":
+        return
+    with st.expander("비슷한 연구 찾기", icon=":material/travel_explore:"):
+        mine = library.similar_in_library(report, reports)
+        if mine:
+            st.markdown("**내 보관함에서 관련 있는 논문**")
+            for paper, shared in mine:
+                line = f"- {library.display_title(paper)} · {library.category_of(paper)}"
+                if shared:
+                    line += f" · 공통 키워드: {', '.join(shared)}"
+                st.markdown(line)
+            st.markdown("")
+
+        st.markdown("**학술 데이터베이스에서 비슷한 연구 찾기 (OpenAlex)**")
+        st.caption(
+            "아래 검색어로 전 세계 학술 논문에서 **실제로 존재하는** 비슷한 연구를 찾아 줍니다(AI가 지어낸 목록이 아닙니다). "
+            "검색어만 OpenAlex(무료 학술 데이터베이스)로 전송되고, 논문 본문은 보내지 않습니다. "
+            "**영어 검색어로 찾을 때 가장 잘 됩니다.** 국내 학술지 논문은 OpenAlex에 적게 실려 있어, 아래 영문 검색어를 다듬으면 더 잘 찾습니다. "
+            "공개 전 원고라면 제목이 전송되지 않도록 검색어를 바꿔 주세요."
+        )
+        default_query = " ".join(report["meta"].get("en_keywords") or []) or report["meta"]["title"] or report["filename"]
+        query = st.text_input("검색어 (영어 권장)", value=default_query, key=f"q_{report['id']}")
+        if st.button("비슷한 연구 찾기", key=f"find_{report['id']}", icon=":material/search:", disabled=not query.strip()):
+            try:
+                st.session_state[f"scholar_{report['id']}"] = scholar_search(query.strip())
+            except scholar.ScholarError as e:
+                st.session_state[f"scholar_{report['id']}"] = e
+
+        result = st.session_state.get(f"scholar_{report['id']}")
+        if isinstance(result, scholar.ScholarError):
+            st.error(str(result))
+        elif result is not None:
+            base_title = (report["meta"]["title"] or "").strip().lower()
+            items = [r for r in result if r["title"].strip().lower() != base_title]  # drop the paper itself
+            if not items:
+                st.info("비슷한 연구를 찾지 못했습니다. 검색어를 더 일반적인 영어 용어로 바꿔 보세요.")
+                return
+            order = st.radio("정렬", ["인용 많은 순", "관련도순", "최신순"], horizontal=True, key=f"sort_{report['id']}")
+            if order == "인용 많은 순":
+                items = sorted(items, key=lambda r: r["citations"], reverse=True)
+            elif order == "최신순":
+                items = sorted(items, key=lambda r: r["year"] or 0, reverse=True)
+            st.caption(f"{len(items)}편을 찾았습니다. 제목을 누르면 원문(또는 상세 페이지)으로 이동합니다.")
+            for r in items[:12]:
+                authors = ", ".join(r["authors"][:4]) + (" 외" if len(r["authors"]) > 4 else "")
+                meta_line = " · ".join(x for x in [authors, str(r["year"] or ""), r["venue"],
+                                                   f"인용 {r['citations']:,}"] if x)
+                title = f"[{r['title']}]({r['url']})" if r["url"] else r["title"]
+                st.markdown(f"**{title}**")
+                if meta_line:
+                    st.caption(meta_line)
+                if r["abstract"]:
+                    st.caption(r["abstract"])
+            rows = [["제목", "저자", "연도", "게재지", "인용수", "링크"]] + [
+                [r["title"], ", ".join(r["authors"]), r["year"], r["venue"], r["citations"], r["url"]] for r in items
+            ]
+            st.download_button(
+                "이 목록 엑셀로 내려받기 (.xlsx)",
+                to_xlsx(rows, "비슷한 연구", f"'{library.display_title(report)}'와 비슷한 연구"),
+                file_name="비슷한_연구_목록.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                on_click="ignore", key=f"dl_scholar_{report['id']}", icon=":material/download:",
+            )
 
 
 def edit_section(report: dict) -> None:
