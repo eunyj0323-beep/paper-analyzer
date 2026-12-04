@@ -1,0 +1,24 @@
+# Look of the app, matched to the "연구 작업실" hub (clean, Toss-like: white/grey, one blue accent).
+# Light and dark both follow the visitor's system setting.
+
+[theme]
+font = "Pretendard Variable:https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css, sans-serif"
+headingFontWeights = 700
+baseRadius = "12px"
+buttonRadius = "12px"
+
+[theme.light]
+primaryColor = "#3182f6"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f2f4f6"
+textColor = "#191f28"
+borderColor = "#e5e8eb"
+linkColor = "#3182f6"
+
+[theme.dark]
+primaryColor = "#4c94fb"
+backgroundColor = "#17171c"
+secondaryBackgroundColor = "#26262c"
+textColor = "#f2f2f5"
+borderColor = "#2e2e35"
+linkColor = "#4c94fb"
